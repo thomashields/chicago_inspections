@@ -1,0 +1,228 @@
+---
+title: "Chicago Food Inspections: Exploratory Data Analysis"
+author: "Thomas Shields"
+format:
+  html:
+    page-layout: full
+    code-fold: true
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+# include: false = run this code but show nothing (no code, no printed output).
+# It must stay at the TOP because the Background tab uses these objects.
+library(tidyverse)
+library(knitr)
+
+# All cleaning is done in data_cleaning.R (step-by-step comments are there).
+# This brings in `inspections`, `violations_long`, `cleaning_log`, etc.
+source("data_cleaning.R")
+
+fmt <- function(x) format(x, big.mark = ",")
+n_raw   <- cleaning_log$rows[1]
+n_clean <- nrow(inspections)
+```
+
+::: {.panel-tabset}
+
+## Background
+
+**Where the data comes from.** The City of Chicago publishes every food inspection on its
+open data portal. Inspectors from the **Chicago Department of Public Health** visit restaurants,
+grocery stores, schools, daycares, and other places that serve food. They follow a standard
+checklist and record the result.
+
+**What's in it.**
+
+- **One row = one inspection.** After cleaning, there are **`r fmt(n_clean)` inspections** of about
+  **`r fmt(n_distinct(inspections$license_number, na.rm = TRUE))` businesses**.
+- **Time span:** `r format(min(inspections$inspection_date), "%B %Y")` to
+  `r format(max(inspections$inspection_date), "%B %Y")`. The data starts in July 2018, when Chicago
+  adopted its current food code.
+
+**Key variables**
+
+| Variable | What it tells us |
+|---|---|
+| Facility type | What kind of place it is (restaurant, grocery store, school, ...) |
+| Risk | How likely the place is to make people sick: 1 = High, 2 = Medium, 3 = Low. Higher risk means more frequent inspections. |
+| Inspection type | Why the inspector came: routine (canvass), complaint, new license, suspected food poisoning, or re-inspection |
+| Result | **Pass**, **Pass w/ Conditions** (problems found but fixed on the spot), or **Fail** |
+| Violations | Which of 64 numbered rules were broken, with the inspector's notes |
+
+## Data Cleaning
+
+```{r}
+#| label: tbl-cleaning-log
+cleaning_log |>
+  mutate(rows = fmt(rows)) |>
+  kable(col.names = c("Cleaning step", "Rows remaining"))
+```
+
+We started with **`r fmt(n_raw)` inspections** and ended with **`r fmt(n_clean)`**
+(`r round(100 * (n_raw - n_clean) / n_raw, 1)`% removed). The highlights:
+
+- **Fixed misspellings.** Chicago was spelled `r nrow(city_variants_fixed) + 1` different ways
+  ("CCHICAGO", "CHICAGOO", "312CHICAGO", ...). Facility types had typos and mixed capitalization
+  ("PUBLIC SHCOOL", "TAVERN" vs. "tavern"). We fixed these by exact match only, with no guessing.
+- **Kept only Chicago.** We removed businesses in suburbs and other states (even Los Angeles and
+  New York), plus rows with no city.
+- **Removed bad and duplicate records.** We dropped rows with an invalid or missing risk level
+  and `r n_duplicates` duplicate inspection reports.
+- **Made the data usable.** We converted dates from text to real dates. We also split the long
+  violations text into one row per violation (number + reason), which gives
+  `r fmt(nrow(violations_long))` individual violations.
+
+**Limitation:** `r fmt(sum(inspections$results == "Fail" & inspections$n_violations == 0))`
+failed inspections list no violations. Most are license inspections, which happen before a
+business opens and can fail for reasons outside the numbered violation list. We kept these
+inspections, but violation counts for failed inspections are slightly understated.
+
+Full details of every step are in `data_cleaning.R`.
+
+## Map
+
+Each dot is a **location** in Chicago, colored by the **share of its inspections that failed**:
+green = always passed, yellow = some failures, red = always failed. When zoomed out, nearby
+locations group into bubbles; the number is how many locations are inside, and the color is
+their combined fail rate. **Click a dot** to see the latest inspection's violations and the
+inspector's notes, plus the location's recent history. Only Pass, Pass w/ Conditions, and Fail
+results are included.
+
+```{r}
+#| label: fig-map
+library(leaflet)
+library(htmltools)
+
+# Inspections that have a pass/fail-type result and a map location
+map_insp <- inspections |>
+  filter(results %in% c("Pass", "Pass w/ Conditions", "Fail"),
+         !is.na(latitude), !is.na(longitude))
+
+# Colored result label for popups
+result_colors <- c("Pass" = "#1a9850", "Pass w/ Conditions" = "#b8860b", "Fail" = "#d73027")
+result_html <- function(r) paste0('<b style="color:', result_colors[r], '">', r, "</b>")
+
+# --- Popup part 1: violations + inspector notes from the MOST RECENT inspection ----
+# (Notes are cut to 200 characters; all notes for all inspections would be ~90 MB.)
+latest <- map_insp |>
+  group_by(latitude, longitude) |>
+  slice_max(inspection_date, n = 1, with_ties = FALSE) |>
+  ungroup()
+
+latest_notes <- latest |>
+  select(latitude, longitude, inspection_id) |>
+  left_join(violations_long, by = "inspection_id") |>
+  mutate(item = if_else(
+    is.na(violation_num), NA_character_,
+    paste0("<li><b>#", violation_num, " ",
+           htmlEscape(str_to_sentence(violation_reason)), "</b>",
+           if_else(is.na(violation_comments), "",
+                   paste0("<br><i>", htmlEscape(str_to_sentence(str_trunc(violation_comments, 200))),
+                          "</i>")),
+           "</li>"))) |>
+  group_by(latitude, longitude) |>
+  summarise(notes_html = if (all(is.na(item))) "<i>No violations listed.</i>" else
+              paste0("<ul style='padding-left:16px;margin:4px 0'>",
+                     paste(na.omit(item), collapse = ""), "</ul>"),
+            .groups = "drop")
+
+# --- Popup part 2: history of the 10 most recent inspections ----------------------
+history <- map_insp |>
+  arrange(desc(inspection_date)) |>
+  group_by(latitude, longitude) |>
+  summarise(history_html = paste0(
+              paste(format(head(inspection_date, 10), "%b %d, %Y"), "&middot;",
+                    head(inspection_type, 10), "&middot;", result_html(head(results, 10)),
+                    collapse = "<br>"),
+              if (n() > 10) paste0("<br><i>+ ", n() - 10, " earlier inspections</i>") else ""),
+            .groups = "drop")
+
+# --- One row per location -------------------------------------------------------
+map_data <- map_insp |>
+  group_by(latitude, longitude) |>
+  summarise(
+    name        = names(which.max(table(dba_name))),   # most common business name here
+    address     = first(address),
+    inspections = n(),
+    n_pass      = sum(results == "Pass"),
+    n_pwc       = sum(results == "Pass w/ Conditions"),
+    n_fail      = sum(results == "Fail"),
+    fail_rate   = n_fail / inspections,
+    .groups = "drop"
+  ) |>
+  left_join(latest |> select(latitude, longitude, last_date = inspection_date,
+                             last_type = inspection_type, last_result = results),
+            by = c("latitude", "longitude")) |>
+  left_join(latest_notes, by = c("latitude", "longitude")) |>
+  left_join(history, by = c("latitude", "longitude")) |>
+  mutate(popup = paste0(
+    "<b style='font-size:14px'>", htmlEscape(name), "</b><br>", htmlEscape(address), "<br>",
+    inspections, " inspections: ", n_pass, " pass &middot; ", n_pwc,
+    " pass w/ conditions &middot; ", n_fail, " fail",
+    "<hr style='margin:6px 0'>",
+    "<b>Most recent inspection</b> (", format(last_date, "%b %d, %Y"), ", ", last_type, "): ",
+    result_html(last_result), notes_html,
+    "<hr style='margin:6px 0'>",
+    "<b>Inspection history</b><br>", history_html
+  )) |>
+  arrange(fail_rate)   # draw red dots last so they sit on top
+
+fail_pal <- colorNumeric(c("#1a9850", "#fee08b", "#d73027"), domain = c(0, 1))
+
+# Cluster bubbles: color = combined fail rate of the locations inside
+# (same green -> yellow -> red scale as the dots), number = how many locations.
+cluster_icon <- JS("
+function(cluster) {
+  var ms = cluster.getAllChildMarkers(), f = 0, n = 0;
+  for (var i = 0; i < ms.length; i++) { f += ms[i].options.nFail; n += ms[i].options.nInsp; }
+  var r = n > 0 ? f / n : 0;
+  var g = [26,152,80], y = [254,224,139], d = [215,48,39], a, b, t;
+  if (r < 0.5) { a = g; b = y; t = r / 0.5; } else { a = y; b = d; t = (r - 0.5) / 0.5; }
+  var c = [0,1,2].map(function(k) { return Math.round(a[k] + (b[k] - a[k]) * t); });
+  var s = 30 + Math.min(20, Math.log10(ms.length) * 7);
+  return L.divIcon({
+    html: '<div style=\"background:rgba(' + c.join(',') + ',0.85);width:' + s + 'px;height:' + s +
+          'px;line-height:' + s + 'px;border-radius:50%;text-align:center;font-weight:bold;' +
+          'font-size:12px;color:#222;border:2px solid white;box-shadow:0 0 4px rgba(0,0,0,.4)\">' +
+          ms.length + '</div>',
+    className: '', iconSize: L.point(s, s)
+  });
+}")
+
+leaflet(map_data, options = leafletOptions(preferCanvas = TRUE)) |>
+  # Light grey Esri basemap (free, no API key). CARTO tiles now require a key.
+  addProviderTiles(providers$Esri.WorldGrayCanvas) |>
+  addCircleMarkers(
+    lng = ~longitude, lat = ~latitude,
+    radius = 6, stroke = TRUE, color = "white", weight = 1, fillOpacity = 0.85,
+    fillColor = ~fail_pal(fail_rate),
+    # nFail / nInsp ride along on each dot so the cluster bubbles can use them
+    options = c(pathOptions(), list(nFail = map_data$n_fail, nInsp = map_data$inspections)),
+    popup = ~popup,
+    popupOptions = popupOptions(maxWidth = 420, maxHeight = 360),
+    clusterOptions = markerClusterOptions(
+      iconCreateFunction = cluster_icon,
+      disableClusteringAtZoom = 16,     # fully zoomed in: show every dot
+      showCoverageOnHover = FALSE,
+      chunkedLoading = TRUE
+    )
+  ) |>
+  addLegend("bottomright", pal = fail_pal, values = c(0, 1),
+            title = "Share failed",
+            labFormat = labelFormat(suffix = "%", transform = \(x) 100 * x))
+```
+
+## Analysis
+
+*To do: each question with its statistical method and plot.*
+
+## Main Results
+
+*To do: key takeaways.*
+
+:::
