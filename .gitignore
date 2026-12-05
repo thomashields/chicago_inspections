@@ -1,0 +1,18 @@
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+
+/.quarto/
+**/*.quarto_ipynb
+
+
+*.rds
+*.rmd
+
+# Raw data (156 MB, over GitHub's 100 MB limit) - download from the Chicago data portal
+*.csv
+
+# Rendered report (re-create with quarto render)
+*.html
+*_files/
