@@ -39,7 +39,7 @@ eligible <- inspections |>
 
 # Main sample: ONE randomly chosen eligible inspection per business (license number).
 # Repeat inspections of a business are related, which breaks the independence
-# assumption of our tests; one per business fixes that.
+# assumption of the tests; one per business fixes that.
 #  - Not the most recent inspection: after a fail, the city returns until the place
 #    passes, so the last result is nearly always a pass (only 1.7% fail).
 #  - Inspections with no license number can't be grouped by business, so they're dropped.
@@ -50,18 +50,26 @@ sample_one <- eligible |>
   group_by(license_number) |>
   slice_sample(n = 1) |>
   ungroup()
+
+# Analysis sample: keep the reasons (inspection types) with at least 100 businesses,
+# largest first (this order is used in every table and panel of the Analysis tab).
+# Built here because the Map tab's table also uses it.
+q1 <- sample_one |>
+  add_count(inspection_type) |>
+  filter(n >= 100) |>
+  select(-n)
+reasons <- q1 |> count(inspection_type, sort = TRUE) |> pull(inspection_type)
+q1 <- q1 |> mutate(reason = factor(inspection_type, levels = reasons))
 ```
 
 ::: {.panel-tabset}
 
 ## Background
 
-**Where the data comes from.** The City of Chicago publishes every food inspection on its
-open data portal. Inspectors from the **Chicago Department of Public Health** visit restaurants,
-grocery stores, schools, daycares, and other places that serve food. They follow a standard
-checklist and record the result.
+The data is from the City of Chicago's open data portal, downloaded 2026-11-16. Inspectors from the Chicago Department of Public Health visit restaurants, grocery stores, schools, daycares, and other places that serve food. They follow a standard checklist and record the result.
 
-**What's in it.**
+
+**What's in the data**
 
 - **One row = one inspection.** After cleaning, there are **`r fmt(n_clean)` inspections** of about
   **`r fmt(n_distinct(inspections$license_number, na.rm = TRUE))` businesses**.
@@ -74,9 +82,9 @@ checklist and record the result.
 | Variable | What it tells us |
 |---|---|
 | Facility type | What kind of place it is (restaurant, grocery store, school, ...) |
-| Risk | How likely the place is to make people sick: 1 = High, 2 = Medium, 3 = Low. Higher risk means more frequent inspections. |
-| Inspection type | Why the inspector came: routine (canvass), complaint, new license, suspected food poisoning, or re-inspection |
-| Result | **Pass**, **Pass w/ Conditions** (problems found but fixed on the spot), or **Fail** |
+| Risk | The city's assigned inspection-risk category (not a measured chance of illness), based on the types of food prepared, facility layout, preparation and service methods, and staff hygiene and training. 1 (High) is checked twice per year, 2 (Medium) once per year, and 3 (Low) once every other year. |
+| Inspection type | Why the inspector came: routine (canvass), complaint, suspected food poisoning, or re-inspection |
+| Result | Pass, Pass w/ Conditions (problems found but fixed on the spot), or Fail |
 | Violations | Which of 64 numbered rules were broken, with the inspector's notes |
 
 ## Data Cleaning
@@ -88,36 +96,54 @@ cleaning_log |>
   kable(col.names = c("Cleaning step", "Rows remaining"))
 ```
 
-We started with **`r fmt(n_raw)` inspections** and ended with **`r fmt(n_clean)`**
+The data set started with **`r fmt(n_raw)` inspections** and ended with **`r fmt(n_clean)`**
 (`r round(100 * (n_raw - n_clean) / n_raw, 1)`% removed). The highlights:
 
 - **Fixed misspellings.** Chicago was spelled `r nrow(city_variants_fixed) + 1` different ways
   ("CCHICAGO", "CHICAGOO", "312CHICAGO", ...). Facility types had typos and mixed capitalization
-  ("PUBLIC SHCOOL", "TAVERN" vs. "tavern"). We fixed these by exact match only, with no guessing.
-- **Kept only Chicago.** We removed businesses in suburbs and other states (even Los Angeles and
+  ("PUBLIC SHCOOL", "TAVERN" vs. "tavern"). I fixed these by exact match only, with no guessing.
+- **Kept only Chicago.** I removed businesses in suburbs and other states (even Los Angeles and
   New York), plus rows with no city.
-- **Removed bad and duplicate records.** We dropped rows with an invalid or missing risk level
+- **Removed bad and duplicate records.** I dropped rows with an invalid or missing risk level
   and `r n_duplicates` duplicate inspection reports.
-- **Made the data usable.** We converted dates from text to real dates. We also split the long
+- **Made the data usable.** I converted dates from text to real dates. I also split the long
   violations text into one row per violation (number + reason), which gives
   `r fmt(nrow(violations_long))` individual violations.
 
-**Limitation:** `r fmt(sum(inspections$results == "Fail" & inspections$n_violations == 0))`
-failed inspections list no violations. Most are license inspections, which happen before a
-business opens and can fail for reasons outside the numbered violation list. We kept these
-inspections, but violation counts for failed inspections are slightly understated.
+**Limitations**
+
+- **License inspections are excluded.** I removed all `r fmt(n_license_insp)` license inspections
+  (License and License Re-Inspection). They happen before a business opens, follow different rules,
+  and can fail for reasons outside the numbered violation list. All results in this report are for
+  businesses that are already open.
+- `r fmt(sum(inspections$results == "Fail" & inspections$n_violations == 0))` of the remaining failed
+  inspections list no violations. I kept them, so violation counts for failed inspections are
+  slightly understated.
 
 Full details of every step are in `data_cleaning.R`.
 
+## Violation Numbers
+
+**How to read a violation number:** Each report lists the numbered rules (1–64) a business did not
+meet. Official names state the requirement, so a listed number means it was **not met.** 
+
+**Violation groups**
+
+| Numbers | Scope |
+|---|---|
+| **1–29** | Foodborne illness risks: employee health, handwashing, food temperatures, food sources |
+| **30–58** | Sanitation, maintenance, equipment, pest control, training |
+| **59–64** | Chicago follow-up rules: uncorrected violations, posting, smoking |
+
 ## Map
 
-Each dot is a **location** in Chicago, colored by the **share of its inspections that failed**:
-green = always passed, yellow = some failures, red = always failed. When zoomed out, nearby
-locations group into bubbles; the number is how many locations are inside, and the color is
-their combined fail rate. **Click a dot** to see the latest inspection's violations and the
-inspector's notes, plus the location's recent history. Use the **buttons** in the top right to
-show only locations whose most recent inspection was a Fail, Pass w/ Conditions, or Pass. Only
-Pass, Pass w/ Conditions, and Fail results are included.
+- **Dots:** each dot is a location, colored by the share of its inspections that failed, from green
+  (never) to red (always).
+- **Bubbles:** when zoomed out, nearby dots group together. The number is how many locations are inside;
+  the color is their combined fail rate.
+- **Click a dot** for the latest inspection's violations and inspector notes, plus recent history.
+- **Search box** (top left): find a business by name or address.
+- **Buttons** (top right): show only locations whose latest result was Fail, Pass w/ Conditions, or Pass.
 
 ```{r}
 #| label: map
@@ -174,6 +200,8 @@ map_data <- map_insp |>
   summarise(
     name        = names(which.max(table(dba_name))),   # most common business name here
     address     = first(address),
+    # every business name ever used here (DBA + AKA), for the search box
+    search_names = paste(unique(na.omit(c(dba_name, aka_name))), collapse = "|"),
     inspections = n(),
     n_pass      = sum(results == "Pass"),
     n_pwc       = sum(results == "Pass w/ Conditions"),
@@ -228,9 +256,11 @@ leaflet(map_data, options = leafletOptions(preferCanvas = TRUE)) |>
     radius = 6, stroke = TRUE, color = "white", weight = 1, fillOpacity = 0.85,
     fillColor = ~fail_pal(fail_rate),
     # nFail / nInsp ride along on each dot so the cluster bubbles can use them;
-    # lastResult is used by the filter buttons
+    # lastResult is used by the filter buttons; locName / locAddr / searchNames by the search box
     options = c(pathOptions(), list(nFail = map_data$n_fail, nInsp = map_data$inspections,
-                                    lastResult = map_data$last_result)),
+                                    lastResult = map_data$last_result,
+                                    locName = map_data$name, locAddr = map_data$address,
+                                    searchNames = map_data$search_names)),
     popup = ~popup,
     popupOptions = popupOptions(maxWidth = 420, maxHeight = 360),
     clusterId = "locs",                 # lets the filter buttons find the cluster layer
@@ -248,12 +278,42 @@ leaflet(map_data, options = leafletOptions(preferCanvas = TRUE)) |>
   # Fail / Pass w/ Conditions / Pass. Clicking the active button again shows all.
   # The JS removes the other dots from the cluster layer, so the bubbles' counts
   # and colors update to match the filter.
+  # Search box (top left): type part of a business name or address; matching
+  # locations are listed, and clicking one zooms to it and opens its popup.
   htmlwidgets::onRender(r"---(
 function(el, x, data) {
   // The map sits in a hidden tab, so leaflet only adds the dots once the tab is
-  // opened. The buttons are drawn now; the dots are looked up on the first click.
+  // opened. The controls are drawn now; the dots are looked up on first use.
   var map = this, mcg = null;
   var all = null, active = null, buttons = {};
+
+  // Upper case, punctuation removed ("McDonald's" -> "MCDONALDS")
+  function norm(s) {
+    return (s || '').toUpperCase().replace(/[^A-Z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+  }
+
+  function init() {                               // find the cluster layer and save every dot
+    if (all) return;
+    mcg = map.layerManager.getLayer('cluster', 'locs');
+    all = mcg.getLayers();
+    all.forEach(function(m) {
+      m._names  = (m.options.searchNames || m.options.locName || '').split('|');
+      m._search = norm(m._names.join(' ') + ' ' + m.options.locAddr);
+    });
+  }
+
+  function setFilter(r) {
+    init();
+    active = r;
+    mcg.clearLayers();
+    mcg.addLayers(active ? all.filter(function(m) { return m.options.lastResult === r; }) : all);
+    data.results.forEach(function(s, j) {         // highlight the active button
+      buttons[s].style.background = (s === active) ? data.colors[j] : 'white';
+      buttons[s].style.color      = (s === active) ? 'white' : 'black';
+    });
+  }
+
+  // ---- Filter buttons (top right) ----
   var ctl = L.control({position: 'topright'});
   ctl.onAdd = function() {
     var div = L.DomUtil.create('div', 'leaflet-bar');
@@ -265,19 +325,7 @@ function(el, x, data) {
       b.innerHTML = r + ' (' + data.counts[i].toLocaleString() + ')';
       b.style.cssText = 'display:block;width:100%;margin-top:4px;padding:3px 6px;cursor:pointer;' +
                         'border:2px solid ' + data.colors[i] + ';border-radius:4px;background:white';
-      b.onclick = function() {
-        if (!all) {                               // first click: find the cluster layer and
-          mcg = map.layerManager.getLayer('cluster', 'locs');   // save every dot
-          all = mcg.getLayers();
-        }
-        active = (active === r) ? null : r;
-        mcg.clearLayers();
-        mcg.addLayers(active ? all.filter(function(m) { return m.options.lastResult === r; }) : all);
-        data.results.forEach(function(s, j) {     // highlight the active button
-          buttons[s].style.background = (s === active) ? data.colors[j] : 'white';
-          buttons[s].style.color      = (s === active) ? 'white' : 'black';
-        });
-      };
+      b.onclick = function() { setFilter(active === r ? null : r); };
       buttons[r] = b;
     });
     var hint = L.DomUtil.create('div', '', div);
@@ -286,6 +334,95 @@ function(el, x, data) {
     return div;
   };
   ctl.addTo(map);
+
+  // ---- Search box (top left) ----
+  var colorOf = {};
+  data.results.forEach(function(r, i) { colorOf[r] = data.colors[i]; });
+
+  function show(m) {
+    init();
+    // If a filter button hides this location, show all locations again
+    if (active && m.options.lastResult !== active) setFilter(null);
+    map.closePopup();
+    map.once('moveend', function() {
+      // Wait for the cluster layer to redraw the dots at the new zoom
+      setTimeout(function() {
+        if (m._map) m.openPopup();
+        else map.openPopup(m.getPopup().getContent(), m.getLatLng(), {maxWidth: 420, maxHeight: 360});
+      }, 300);
+    });
+    map.setView(m.getLatLng(), Math.max(map.getZoom(), 17));   // 17: past the clustering zoom
+  }
+
+  var sctl = L.control({position: 'topleft'});
+  sctl.onAdd = function() {
+    var div = L.DomUtil.create('div', 'leaflet-bar');
+    div.style.cssText = 'background:white;padding:6px;font-size:12px;width:280px';
+    L.DomEvent.disableClickPropagation(div);
+    L.DomEvent.disableScrollPropagation(div);
+    var input = L.DomUtil.create('input', '', div);
+    input.type = 'search';
+    input.placeholder = 'Search a restaurant name or address';
+    input.style.cssText = 'width:100%;box-sizing:border-box;padding:4px 6px;font-size:13px;' +
+                          'border:1px solid #aaa;border-radius:4px';
+    var list = L.DomUtil.create('div', '', div);
+    list.style.cssText = 'max-height:280px;overflow-y:auto';
+    var hits = [];
+
+    function render() {
+      init();
+      list.innerHTML = '';
+      hits = [];
+      var q = norm(input.value);
+      if (q.length < 2) return;                   // wait for at least 2 characters
+      var words = q.split(' ');
+      var hasAll = function(s) { return words.every(function(w) { return s.indexOf(w) >= 0; }); };
+      all.forEach(function(m) {
+        if (!hasAll(m._search)) return;
+        // Show the name that matched (a location can have had several businesses)
+        var nm = m._names.filter(function(n) { return hasAll(norm(n)); })[0] || m.options.locName;
+        hits.push({m: m, name: nm, starts: norm(nm).indexOf(q) === 0});
+      });
+      hits.sort(function(a, b) {                  // names that START with the query first
+        return (b.starts - a.starts) || a.name.localeCompare(b.name);
+      });
+      var total = hits.length;
+      hits = hits.slice(0, 15);
+      hits.forEach(function(h, i) {
+        var item = L.DomUtil.create('div', '', list);
+        item.style.cssText = 'padding:4px 2px;border-top:1px solid #eee;cursor:pointer';
+        var dot = L.DomUtil.create('span', '', item);
+        dot.style.cssText = 'display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;' +
+                            'background:' + colorOf[h.m.options.lastResult];
+        dot.title = 'Most recent result: ' + h.m.options.lastResult;
+        var b = L.DomUtil.create('b', '', item);
+        b.textContent = h.name;                   // textContent: no HTML injection
+        var a = L.DomUtil.create('div', '', item);
+        a.style.cssText = 'color:#666;margin-left:14px';
+        a.textContent = h.m.options.locAddr;
+        item.onmouseover = function() { item.style.background = '#f0f0f0'; };
+        item.onmouseout  = function() { item.style.background = ''; };
+        item.onclick = function() { input.value = h.name; list.innerHTML = ''; show(h.m); };
+      });
+      var foot = L.DomUtil.create('div', '', list);
+      foot.style.cssText = 'padding-top:4px;color:#666;font-style:italic';
+      foot.textContent = total === 0 ? 'No matches' :
+        total > hits.length ? 'Showing ' + hits.length + ' of ' + total.toLocaleString() +
+                              ' matches; keep typing to narrow down' :
+        total + (total === 1 ? ' match' : ' matches');
+    }
+
+    input.addEventListener('input', render);
+    input.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter' && hits.length) {     // Enter = go to the top match
+        input.value = hits[0].name; list.innerHTML = ''; show(hits[0].m);
+      } else if (e.key === 'Escape') {
+        input.value = ''; list.innerHTML = ''; hits = [];
+      }
+    });
+    return div;
+  };
+  sctl.addTo(map);
 })---",
   data = list(results = c("Fail", "Pass w/ Conditions", "Pass"),
               colors  = unname(result_colors[c("Fail", "Pass w/ Conditions", "Pass")]),
@@ -306,642 +443,512 @@ map_no_coord <- inspections |>
   nrow()
 ```
 
-**How the map is built, and how it differs from the Analysis sample.** The map is a
-**location-level summary of all inspections**: it groups `r fmt(map_n_insp)` Pass / Pass w/
-Conditions / Fail inspections (every year, every inspection type, **including re-inspections**,
-which are `r pct(map_reinsp)` of them) by their exact latitude/longitude, giving
-`r fmt(map_n_loc)` dots. A location is an **address, not a business**:
-`r pct(mean(map_lic$k > 1))` of locations had more than one license over the years (for example
-after a change of owner, or when several businesses share one address; up to `r max(map_lic$k)`
-at one address), and each dot's color mixes all of them. `r fmt(map_no_coord)` inspections have no coordinates and are not on
-the map.
+**How the map differs from the Analysis tab**
 
-| | Map | Analysis sample |
-|---|---|---|
-| Unit (one dot / one row) | Location (address) | Business (license number) |
-| Inspections used | All, incl. re-inspections | One random inspection per business, re-inspections excluded |
-| Weighting | Busy locations contribute more inspections | Every business counts once |
-| Size | `r fmt(map_n_insp)` inspections, `r fmt(map_n_loc)` locations | `r fmt(nrow(sample_one))` inspections / businesses |
-
-Because the map includes re-inspections, which usually pass, its colors run **greener** than
-the fail rates in the Analysis tab. Use the map to explore *where* inspections happen and to
-read individual reports; use the Analysis tab for statistical conclusions.
+- **All inspections:** `r fmt(map_n_insp)` Pass / Pass w/ Conditions / Fail inspections, grouped into
+  `r fmt(map_n_loc)` locations. The Analysis tab uses one inspection per business
+  (`r fmt(nrow(q1))` businesses).
+- **Includes re-inspections** (`r pct(map_reinsp)` of map inspections). They usually pass, so the map
+  looks greener than the Analysis tab's fail rates.
+- **A location is an address, not a business:** `r pct(mean(map_lic$k > 1))` of locations had more than
+  one license over the years (e.g., a new owner), and a dot's color mixes all of them.
+- `r fmt(map_no_coord)` inspections have no coordinates and are not shown.
+- Use the map to explore; use the Analysis tab for conclusions.
 
 ## Analysis
 
-**Goal: why do some inspections fail?** We compare **Fail** against **not Fail**. Pass w/ Conditions
-counts as not failing, because the problems were fixed during the visit.
+**Question:** what makes a place fail, and does it depend on the reason for the inspection?
 
 ```{r}
-#| label: analysis-helpers
-# `eligible` and `sample_one` are built in the setup chunk at the top
-# (the Map tab also uses them).
-overall_fail <- mean(sample_one$fail)
+#| label: analysis-data
+# `sample_one`, `q1` and `reasons` are built in the setup chunk at the top (the Map tab also uses them).
+q1_n <- table(q1$inspection_type)
+overall_fail <- mean(q1$fail)
+reason_label <- \(r) paste0(r, " (n = ", fmt(as.integer(q1_n[r])), ")")
 
-# Cramér's V: effect size for a chi-square test (0 = no relationship, 1 = perfect).
-# Rough guide for 2 columns: 0.1 small, 0.3 medium, 0.5 large.
+# Cramér's V: effect size for a chi-square test (about 0.1 small, 0.3 medium, 0.5 large)
 cramers_v <- function(tab) {
   stat <- unname(suppressWarnings(chisq.test(tab))$statistic)
   sqrt(stat / (sum(tab) * (min(dim(tab)) - 1)))
 }
 p_text <- function(p) if (p < 0.001) "p < 0.001" else paste("p =", signif(p, 2))
-
-# Bar chart of fail rate per group, with 95% confidence intervals and
-# a dashed line at the overall fail rate.
-fail_rate_plot <- function(df, group, sort = TRUE) {
-  rates <- df |>
-    group_by(group = {{ group }}) |>
-    summarise(n = n(), rate = mean(fail), .groups = "drop") |>
-    mutate(se    = sqrt(rate * (1 - rate) / n),
-           label = paste0(group, "\n(n = ", fmt(n), ")"))
-  rates$label <- if (sort) fct_reorder(rates$label, rates$rate) else fct_rev(factor(rates$label, levels = rates$label))
-  ggplot(rates, aes(x = rate, y = label)) +
-    geom_col(fill = "#d73027", width = 0.6) +
-    geom_errorbar(aes(xmin = rate - 1.96 * se, xmax = rate + 1.96 * se), width = 0.2) +
-    geom_vline(xintercept = overall_fail, linetype = "dashed") +
-    geom_label(aes(x = rate + 1.96 * se + 0.01, label = pct(rate)), hjust = 0, size = 4,
-               fill = "white", linewidth = 0) +
-    scale_x_continuous(labels = scales::percent, limits = c(0, max(rates$rate + 1.96 * rates$se) + 0.06),
-                       expand = c(0, 0)) +
-    labs(x = "Share of inspections that failed (dashed line = overall)", y = NULL) +
-    theme_minimal(base_size = 13)
-}
 ```
 
-**Sample.** Most businesses are inspected many times, and those results are related, which breaks
-the independence assumption of our tests. So we use **one randomly chosen inspection per
-business** and leave out re-inspections (follow-ups to an earlier fail). That gives
-**`r fmt(nrow(sample_one))` businesses, one inspection each**; `r pct(overall_fail, 1)` of
-these inspections failed.
+**Data:** one inspection per business, **`r fmt(nrow(q1))` businesses** (`r pct(overall_fail)` failed).
 
-**Population represented:** Chicago businesses with a license number that had at least one
-initial (non-follow-up) inspection ending in Pass, Pass w/ Conditions, or Fail between
-`r format(min(eligible$inspection_date), "%B %Y")` and `r format(max(eligible$inspection_date), "%B %Y")`.
-Each business counts **once**, so results describe a *typical business's* inspection, not a
-typical inspection: a place inspected 20 times has the same weight as one inspected twice.
-Each tab states which part of this sample it uses.
+- **One per business, picked at random:** repeat visits to the same place are related. Not always the
+  latest visit, which is almost always a pass.
+- **Re-inspections are left out:** they are follow-ups to an earlier fail.
+- **Pass w/ Conditions counts as not failing:** the problems were fixed on the spot.
+- **Reasons** with at least 100 businesses:
+  `r paste0(reasons, " (", fmt(as.integer(q1_n[reasons])), ")", collapse = ", ")`.
 
-::: {.panel-tabset}
-
-### 1. Reason for inspection
-
-**Question:** Does *why* the inspector came affect whether a place fails?
+### Step 1: Does the reason change the chance of failing?
 
 ```{r}
-#| label: q1-inspection-type
-#| fig-height: 3.5
-q1 <- sample_one |>
-  add_count(inspection_type) |>
-  filter(n >= 100)                      # drop rare types (under 100 inspections)
-
+#| label: step1-reason
+#| fig-height: 3
 q1_tab  <- table(q1$inspection_type, q1$fail)
 q1_test <- chisq.test(q1_tab)
 q1_v    <- cramers_v(q1_tab)
 q1_rate <- q1 |> group_by(inspection_type) |> summarise(rate = mean(fail)) |> deframe()
 
-fail_rate_plot(q1, inspection_type)
-```
-
-**Who's included:** the main sample, limited to inspection types with at least 100 inspections
-(**n = `r fmt(nrow(q1))`**; `r fmt(nrow(sample_one) - nrow(q1))` inspections of rarer types are left out).
-
-**Method:** chi-square test of independence (inspection type × fail / not fail). Both variables
-are categorical, so we compare the share failing in each group.
-
-**Result:** `r p_text(q1_test$p.value)` (χ² = `r round(q1_test$statistic, 1)`, df = `r q1_test$parameter`),
-Cramér's V = `r round(q1_v, 2)`.
-
-**Interpretation:** The reason for the visit is related to the result. **Complaint** inspections
-fail **`r pct(q1_rate["Complaint"])`** of the time, compared with `r pct(q1_rate["Canvass"])` for
-routine canvass visits. That makes sense: a complaint means someone already saw a problem. Short
-form complaints fail least (`r pct(q1_rate["Short Form Complaint"])`). The effect size is small,
-so the reason for the visit is only part of the story.
-
-### 2. Violations
-
-**Question:** Do places that fail have more violations, and which violations go along with failing?
-
-```{r}
-#| label: q2-n-violations
-#| fig-height: 3.5
-q2_test <- kruskal.test(n_violations ~ results, data = sample_one)
-q2_eps2 <- unname(q2_test$statistic) / (nrow(sample_one) - 1)   # effect size (epsilon squared)
-q2_med  <- sample_one |> group_by(results) |> summarise(m = median(n_violations)) |> deframe()
-q2_n    <- table(sample_one$results)
-
-ggplot(sample_one, aes(x = n_violations, y = fct_rev(results), fill = results)) +
-  geom_boxplot(outlier.alpha = 0.15, width = 0.6) +
-  scale_fill_manual(values = c("Pass" = "#1a9850", "Pass w/ Conditions" = "#fee08b", "Fail" = "#d73027"),
-                    guide = "none") +
-  scale_y_discrete(labels = \(x) paste0(x, "\n(n = ", fmt(as.integer(q2_n[x])), ")")) +
-  labs(x = "Number of different violations found", y = NULL) +
+q1 |>
+  group_by(inspection_type) |>
+  summarise(n = n(), rate = mean(fail)) |>
+  mutate(label = fct_reorder(paste0(inspection_type, "\n(n = ", fmt(n), ")"), rate)) |>
+  ggplot(aes(x = rate, y = label)) +
+  geom_col(fill = "#d73027", width = 0.6) +
+  geom_vline(xintercept = overall_fail, linetype = "dashed") +
+  geom_label(aes(x = rate + 0.005, label = pct(rate)), hjust = 0, size = 4.5,
+             fill = "white", linewidth = 0) +   # white box keeps the label readable over the dashed line
+  scale_x_continuous(labels = scales::percent, limits = c(0, max(q1_rate) + 0.06), expand = c(0, 0)) +
+  labs(x = "Share that failed (dashed line = all reasons)", y = NULL) +
   theme_minimal(base_size = 13)
 ```
 
-**Who's included:** the whole main sample (**n = `r fmt(nrow(sample_one))`**), split by result:
-Pass `r fmt(q2_n[["Pass"]])`, Pass w/ Conditions `r fmt(q2_n[["Pass w/ Conditions"]])`,
-Fail `r fmt(q2_n[["Fail"]])`.
+**Chi-square test:** `r p_text(q1_test$p.value)`, Cramér's V = `r round(q1_v, 2)` (a small effect).
 
-**Method:** Kruskal–Wallis test. Violation counts are skewed (many 0s and 1s, a long tail), so
-an ANOVA (which assumes normal data) doesn't fit. Kruskal–Wallis compares the groups using
-ranks instead.
+- **Complaints fail most** (`r pct(q1_rate["Complaint"])`), then canvass (`r pct(q1_rate["Canvass"])`) and
+  short form complaints (`r pct(q1_rate["Short Form Complaint"])`).
+- Possible reason: a complaint follows a reported problem.
+- Short form complaints may give less information, or the visit may be narrower (mean
+  `r round(mean(q1$n_violations[q1$inspection_type == "Short Form Complaint"]), 1)` violations vs.
+  `r round(mean(q1$n_violations[q1$inspection_type == "Complaint"]), 1)` for complaints;
+  `r pct(mean(q1$n_violations[q1$inspection_type == "Short Form Complaint"] == 0))` found none).
+- The data doesn't show why these differences occur: it doesn't include what the complaint said.
 
-**Result:** `r p_text(q2_test$p.value)` (H = `r round(q2_test$statistic)`, df = `r q2_test$parameter`),
-ε² = `r round(q2_eps2, 2)` (a large effect).
-
-**Interpretation:** This is the strongest pattern we found. The median number of violations is
-**`r q2_med["Pass"]`** for a pass, **`r q2_med["Pass w/ Conditions"]`** for a pass with conditions,
-and **`r q2_med["Fail"]`** for a fail: more violations go together with failing. This is partly
-built in, because the inspector records the violations and decides the result during the same
-visit. The boxes overlap: some places pass with several violations, which suggests the *type*
-of violation also matters.
+### Step 2: Do failed inspections have more violations?
 
 ```{r}
-#| label: q2-which-violations
-#| fig-height: 7
-# Fail rate among inspections that had each violation (12 most common violations)
-viol_sample <- violations_long |>
-  distinct(inspection_id, violation_num, violation_reason) |>
-  inner_join(sample_one |> select(inspection_id, fail, n_violations), by = "inspection_id")
+#| label: step2-counts
+#| fig-height: 6
+# Median number of violations per reason and result
+q2_stats <- q1 |>
+  group_by(reason, results) |>
+  summarise(m = median(n_violations), .groups = "drop") |>
+  pivot_wider(names_from = results, values_from = m) |>
+  rename(med_pass = Pass, med_pwc = `Pass w/ Conditions`, med_fail = Fail)
+q2_m <- \(r, col) q2_stats[[col]][q2_stats$reason == r]   # inline helper
 
-q2_viol <- viol_sample |>
-  group_by(violation_num, violation_reason) |>
-  summarise(n = n(), rate = mean(fail), .groups = "drop") |>
-  slice_max(n, n = 12) |>
-  mutate(
-    # Official names state the RULE, not the finding. For the top 3 bars we use
-    # plain-language labels based on what the inspectors' notes actually say.
-    short = case_when(
-      violation_num == 38 ~ "Pests found / building not pest-proofed",
-      violation_num == 10 ~ "Handwashing sink lacks sign, hot water, soap or towels",
-      violation_num == 57 ~ "No proof of employee food handler training",
-      TRUE ~ str_trunc(str_to_sentence(violation_reason), 45)),
-    label = paste0("#", violation_num, " ", short, "\n(n = ", fmt(n), ")"))
-
-ggplot(q2_viol, aes(x = rate, y = fct_reorder(label, rate))) +
-  geom_col(fill = "#d73027", width = 0.6) +
-  geom_text(aes(label = pct(rate)), hjust = -0.15, size = 3.8) +
-  geom_vline(xintercept = overall_fail, linetype = "dashed") +
-  scale_x_continuous(labels = scales::percent, limits = c(0, 0.85), expand = c(0, 0)) +
-  labs(x = "Share of these inspections that failed\n(dashed line = overall)", y = NULL,
-       title = "The 12 most common violations") +
-  theme_minimal(base_size = 12) +
-  theme(plot.title.position = "plot", plot.margin = margin(5, 20, 5, 5))
-```
-
-**Who's included:** inspections in the main sample that were cited for each violation (n on
-each bar). One inspection can appear in several bars, because most inspections have more than
-one violation. Descriptive only (no test).
-
-**How to read violation names:** each official name is the **rule the place broke**, not what
-was found. "#38 Insects, rodents, & animals not present" means pests **were** found (mostly mice
-and droppings) or the building wasn't sealed against them (e.g., gaps under doors). The top 3
-bars use plain-language labels based on the inspectors' notes.
-
-**Which violations go with failing?** Of inspections cited for **pests or poor pest-proofing
-(#38)**, `r pct(q2_viol$rate[q2_viol$violation_num == 38])` failed, the highest of the common
-violations. **Handwashing sink problems (#10)** come next
-(`r pct(q2_viol$rate[q2_viol$violation_num == 10])`). The most common violation, general facility
-upkeep (#55), is linked to failing much less often (`r pct(q2_viol$rate[q2_viol$violation_num == 55])`).
-
-These are **associations, not causes**, for two reasons:
-
-1. **Violations come in bundles.** Every bar sits above the dashed line partly because an
-   inspection with *any* violation usually has several. A single bar mixes the effect of that
-   violation with the others found on the same visit.
-2. **The result and the violations come from the same visit.** The inspector decides the result
-   using rules that are not in this data. So we can't say that one violation *caused* a fail, or
-   that fixing it alone would have turned a fail into a pass.
-
-```{r}
-#| label: q2-cooccur
-#| fig-height: 3.8
-# Does #38 still go with failing when we compare inspections with the SAME number of violations?
-co <- sample_one |>
-  filter(n_violations > 0) |>
-  mutate(has38   = inspection_id %in% viol_sample$inspection_id[viol_sample$violation_num == 38],
-         n_other = n_violations - has38,
-         nv      = pmin(n_violations, 10))
-
-co_n      <- co |> count(has38) |> deframe()
-co_med    <- co |> group_by(has38) |> summarise(m = median(n_violations)) |> deframe()
-co_55     <- mean(co$inspection_id[co$has38] %in% viol_sample$inspection_id[viol_sample$violation_num == 55])
-co_rates  <- co |> group_by(nv, has38) |> summarise(n = n(), rate = mean(fail), .groups = "drop")
-co_at3    <- co_rates |> filter(nv == 3) |> select(has38, rate) |> deframe()
-co_model  <- glm(fail ~ has38 + n_other, data = co, family = binomial)
-co_or     <- exp(coef(co_model)["has38TRUE"])
-co_or_ci  <- exp(confint.default(co_model)["has38TRUE", ])
-
-co_rates |>
-  mutate(group = if_else(has38, paste0("With #38 (n = ", fmt(co_n[["TRUE"]]), ")"),
-                         paste0("Without #38 (n = ", fmt(co_n[["FALSE"]]), ")"))) |>
-  ggplot(aes(x = nv, y = rate, color = group)) +
-  geom_line(linewidth = 1) +
-  geom_point(size = 2.5) +
-  scale_color_manual(values = c("#d73027", "grey45") |>
-                       setNames(c(paste0("With #38 (n = ", fmt(co_n[["TRUE"]]), ")"),
-                                  paste0("Without #38 (n = ", fmt(co_n[["FALSE"]]), ")"))),
-                     name = NULL) +
-  scale_x_continuous(breaks = 1:10, labels = c(1:9, "10+")) +
-  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
-  labs(x = "Total number of violations on the inspection", y = "Share that failed",
-       title = "Pests (#38) vs. other inspections with the same number of violations") +
+ggplot(q1, aes(x = n_violations, y = fct_rev(results), fill = results)) +
+  geom_boxplot(outlier.alpha = 0.15, width = 0.6) +
+  facet_wrap(~ reason, ncol = 2, labeller = as_labeller(reason_label)) +
+  scale_fill_manual(values = c("Pass" = "#1a9850", "Pass w/ Conditions" = "#fee08b", "Fail" = "#d73027"),
+                    guide = "none") +
+  labs(x = "Number of different violations found", y = NULL) +
   theme_minimal(base_size = 13) +
-  theme(legend.position = "bottom", plot.title.position = "plot")
+  theme(strip.text = element_text(face = "bold", hjust = 0))
 ```
 
-**Who's included:** main-sample inspections with at least one violation (**n = `r fmt(nrow(co))`**):
-`r fmt(co_n[["TRUE"]])` with #38 and `r fmt(co_n[["FALSE"]])` without.
+- **Yes, under every reason.** Median violations, fail vs. pass: Canvass
+  **`r q2_m("Canvass", "med_fail")` vs. `r q2_m("Canvass", "med_pass")`**, Complaint
+  **`r q2_m("Complaint", "med_fail")` vs. `r q2_m("Complaint", "med_pass")`**, Short Form Complaint
+  **`r q2_m("Short Form Complaint", "med_fail")` vs. `r q2_m("Short Form Complaint", "med_pass")`**.
+- For short form complaints, fails and passes with conditions are similar
+  (`r q2_m("Short Form Complaint", "med_fail")` vs. `r q2_m("Short Form Complaint", "med_pwc")`), so *which*
+  violations are found matters more there.
 
-**Separating #38 from "more violations overall."** Inspections with #38 had a median of
-**`r co_med[["TRUE"]]`** violations, compared with `r co_med[["FALSE"]]` for other inspections
-with at least one violation, and `r pct(co_55)` of them were also cited for #55 (upkeep). To
-compare like with like, the chart holds the total number of violations fixed. At every count,
-inspections with #38 failed more often, for example **`r pct(co_at3[["TRUE"]])` vs.
-`r pct(co_at3[["FALSE"]])`** with 3 violations. In a logistic regression that holds the number
-of other violations constant, #38 goes with about **`r round(co_or, 1)`× the odds of failing**
-(95% CI `r round(co_or_ci[1], 1)`–`r round(co_or_ci[2], 1)`). This is still an association: pests may
-come with other problems we don't measure, such as poor overall management.
-
-### 3. Facility type & risk
-
-**Question:** Do some kinds of places, or places rated as higher risk, fail more often?
+### Step 3: Which violations go with failing?
 
 ```{r}
-#| label: q3-facility-risk
-#| fig-height: 3.5
-#| layout-ncol: 2
-facilities <- c("Restaurant", "Grocery Store", "School", "Children's Services Facility", "Bakery")
-q3f <- sample_one |> filter(facility_type_clean %in% facilities)
+#| label: step3-violations
+# For each reason and each violation cited at least 30 times under that reason:
+# the share of inspections citing it that failed (95% CI shown in the hover text).
 
-q3f_tab  <- table(q3f$facility_type_clean, q3f$fail)
-q3f_test <- chisq.test(q3f_tab)
-q3f_v    <- cramers_v(q3f_tab)
-q3f_rate <- q3f |> group_by(facility_type_clean) |> summarise(rate = mean(fail)) |> deframe()
-
-q3r_tab  <- table(sample_one$risk, sample_one$fail)
-q3r_test <- chisq.test(q3r_tab)
-q3r_v    <- cramers_v(q3r_tab)
-q3r_rate <- sample_one |> group_by(risk) |> summarise(rate = mean(fail)) |> deframe()
-
-fail_rate_plot(q3f, facility_type_clean) + ggtitle("By facility type")
-fail_rate_plot(sample_one, risk, sort = FALSE) + ggtitle("By risk level")
-```
-
-**Who's included:** facility type uses main-sample businesses of the five most common specific
-types (**n = `r fmt(nrow(q3f))`**; `r fmt(nrow(sample_one) - nrow(q3f))` other or unknown types
-left out). Risk uses the whole main sample (**n = `r fmt(nrow(sample_one))`**).
-
-**Method:** two chi-square tests of independence (facility type × fail, and risk × fail).
-
-**Result:** facility type `r p_text(q3f_test$p.value)`, Cramér's V = `r round(q3f_v, 2)`;
-risk `r p_text(q3r_test$p.value)`, Cramér's V = `r round(q3r_v, 2)`. Both effects are
-**very small**.
-
-**Interpretation:** **Grocery stores** fail most often (`r pct(q3f_rate["Grocery Store"])`) and
-**children's services facilities** least (`r pct(q3f_rate["Children's Services Facility"])`),
-but the differences are modest. **Risk level barely matters**: high-risk places fail
-`r pct(q3r_rate["Risk 1 (High)"])` of the time and low-risk places `r pct(q3r_rate["Risk 3 (Low)"])`.
-The risk rating decides **how often** a place is inspected (high-risk places are visited more),
-not how likely it is to fail. With this many inspections even tiny differences come out
-"significant," which is why we look at the effect size.
-
-### 4. Over time
-
-**Question:** Has the fail rate changed over time?
-
-```{r}
-#| label: q4-over-time
-#| fig-height: 5.5
-library(patchwork)
-
-# Quarterly fail rate of ALL eligible inspections (not the one-per-business sample:
-# that has only a few hundred inspections per quarter). Descriptive only, no test.
-quarterly <- eligible |>
-  mutate(quarter = floor_date(inspection_date, "quarter")) |>
-  group_by(quarter) |>
-  summarise(n = n(), rate = mean(fail), last_day = max(inspection_date), .groups = "drop") |>
-  mutate(se      = sqrt(rate * (1 - rate) / n),
-         partial = last_day < (quarter %m+% months(3)) - days(14),   # data ends mid-quarter
-         q       = quarter(quarter))
-
-# In how many full years (2019-2025) was the summer quarter (Jul-Sep) the highest?
-summer_peaks <- quarterly |>
-  filter(year(quarter) %in% 2019:2025) |>
-  group_by(yr = year(quarter)) |>
-  summarise(peak_q = q[which.max(rate)], .groups = "drop")
-
-p_rate <- ggplot(quarterly, aes(x = quarter, y = rate)) +
-  geom_ribbon(aes(ymin = rate - 1.96 * se, ymax = rate + 1.96 * se), fill = "#d73027", alpha = 0.15) +
-  geom_line(color = "#d73027", linewidth = 1) +
-  geom_point(aes(shape = partial), color = "#d73027", size = 2.3, fill = "white") +
-  scale_shape_manual(values = c(`FALSE` = 16, `TRUE` = 21),
-                     labels = c("Full quarter", "Partial quarter (data ends Nov 13, 2026)"), name = NULL) +
-  scale_y_continuous(labels = scales::percent) +
-  labs(x = NULL, y = "Share that failed", title = "Quarterly fail rate (95% CI band)") +
-  theme_minimal(base_size = 13) +
-  theme(legend.position = "top", plot.title.position = "plot")
-
-p_n <- ggplot(quarterly, aes(x = quarter, y = n)) +
-  geom_col(fill = "grey60", width = 70) +
-  scale_y_continuous(labels = scales::comma) +
-  labs(x = NULL, y = "Inspections", title = "Inspections per quarter (n)") +
-  theme_minimal(base_size = 13) +
-  theme(plot.title.position = "plot")
-
-p_rate / p_n + plot_layout(heights = c(2, 1))
-```
-
-**Who's included:** **all `r fmt(nrow(eligible))` eligible inspections** (initial visits with a
-Pass / Pass w/ Conditions / Fail result, re-inspections excluded), counting every inspection,
-not one per business. The one-per-business sample has only a few hundred inspections per
-quarter, too few for a smooth trend. Each quarter has
-`r fmt(min(quarterly$n[!quarterly$partial]))`–`r fmt(max(quarterly$n))` inspections, except the
-partial last quarter (`r fmt(quarterly$n[quarterly$partial])`). This chart is descriptive (no test).
-
-**Interpretation:** The fail rate stays between about `r pct(min(quarterly$rate[!quarterly$partial]))`
-and `r pct(max(quarterly$rate[!quarterly$partial]))` the whole time. It rose from 2021 to 2023 and fell
-in 2024, and it tends to peak in **summer**: July–September had the highest fail rate in
-**`r sum(summer_peaks$peak_q == 3)` of the `r nrow(summer_peaks)` full years** (2019–2025). One
-possible reason is that heat makes food temperature and pest problems more likely, but this data
-can't show that. The number of inspections dropped in mid-2020 (COVID) and recovered by 2021.
-Year is also included in the regression (next tab).
-
-### 5. All together
-
-**Question:** Which factors matter when we look at all of them at once?
-
-```{r}
-#| label: q5-logistic
-#| fig-height: 6.5
-q5 <- sample_one |>
-  filter(facility_type_clean %in% facilities,
-         inspection_type %in% c("Canvass", "License", "Complaint", "Short Form Complaint")) |>
-  mutate(inspection_type     = relevel(factor(inspection_type), ref = "Canvass"),
-         facility_type_clean = relevel(factor(facility_type_clean), ref = "Restaurant"),
-         risk                = factor(risk, ordered = FALSE),
-         year_f              = relevel(factor(year), ref = "2019"))   # 2019 = first full year
-
-q5_model    <- glm(fail ~ inspection_type + facility_type_clean + risk + year_f, data = q5, family = binomial)
-q5_no_year  <- update(q5_model, . ~ . - year_f)
-q5_year_lrt <- anova(q5_no_year, q5_model, test = "LRT")   # does adding year improve the model?
-
-# Odds ratios with 95% confidence intervals
-tidy_or <- function(model) {
-  tibble(term = names(coef(model)), or = exp(coef(model)),
-         low  = exp(confint.default(model)[, 1]), high = exp(confint.default(model)[, 2]),
-         p    = summary(model)$coefficients[, 4]) |>
-    filter(term != "(Intercept)") |>
-    mutate(variable = case_when(str_starts(term, "inspection_type") ~ "Inspection type (vs. Canvass)",
-                                str_starts(term, "facility")        ~ "Facility type (vs. Restaurant)",
-                                str_starts(term, "risk")            ~ "Risk (vs. High)",
-                                TRUE                                ~ "Year (vs. 2019)"),
-           term = str_remove(term, "^inspection_type|^facility_type_clean|^risk|^year_f"),
-           # red / green only when the 95% interval excludes 1 (a clear effect); grey otherwise
-           effect = case_when(low > 1  ~ "More likely to fail",
-                              high < 1 ~ "Less likely to fail",
-                              TRUE     ~ "No clear difference"))
+# Short label for a violation: number + official rule (sentence case), from
+# `violation_codes` (made in data_cleaning.R)
+vn_name <- function(num, width = 48) {
+  r <- violation_codes$violation_reason[match(num, violation_codes$violation_num)] |>
+    str_to_sentence() |>
+    str_replace_all(c("chicago" = "Chicago", "\\brte\\b" = "RTE", "haccp" = "HACCP"))
+  paste0("#", num, " ", str_trunc(r, width))
 }
-q5_or <- tidy_or(q5_model)
 
-# Order: by odds ratio within each variable, but years in time order (2018 on top)
-or_levels <- c(q5_or |> filter(variable != "Year (vs. 2019)") |> arrange(or) |> pull(term),
-               rev(sort(q5_or$term[q5_or$variable == "Year (vs. 2019)"])))
+q3_cited <- violations_long |>
+  distinct(inspection_id, violation_num) |>
+  inner_join(q1 |> select(inspection_id, reason, fail), by = "inspection_id")
 
-ggplot(q5_or, aes(x = or, y = factor(term, levels = or_levels), color = effect)) +
-  geom_vline(xintercept = 1, linetype = "dashed") +
-  geom_errorbar(aes(xmin = low, xmax = high), width = 0.2) +
-  geom_point(size = 3) +
-  scale_color_manual(values = c("More likely to fail" = "#d73027", "Less likely to fail" = "#1a9850",
-                                "No clear difference" = "grey55"), name = NULL) +
-  scale_x_log10() +
-  facet_grid(variable ~ ., scales = "free_y", space = "free_y") +
-  labs(x = "Odds ratio of failing (log scale; right of 1 = more likely to fail)", y = NULL) +
-  theme_minimal(base_size = 13) +
-  theme(strip.text.y = element_text(angle = 0, hjust = 0), legend.position = "bottom")
+ci95 <- \(k, n, side) map2_dbl(k, n, \(k, n) suppressWarnings(prop.test(k, n))$conf.int[side])
+q3 <- q3_cited |>
+  group_by(reason, violation_num) |>
+  summarise(n = n(), k = sum(fail), .groups = "drop") |>
+  filter(n >= 30) |>
+  mutate(rate = k / n, lo = ci95(k, n, 1), hi = ci95(k, n, 2))
+q3_top <- q3 |>
+  group_by(reason) |>
+  slice_max(rate, n = 6, with_ties = FALSE) |>
+  ungroup() |>
+  arrange(reason, rate) |>
+  # hover text: the full official name and the numbers behind the bar
+  mutate(hover = paste0("<b>", vn_name(violation_num, 200), "</b><br>", reason,
+                        "<br>Cited ", fmt(n), " times, ", fmt(k), " failed",
+                        "<br>Failed: ", pct(rate), " (95% CI ", pct(lo), "–", pct(hi), ")"))
+q3_r <- \(r, v) pct(q3$rate[q3$reason == r & q3$violation_num == v])   # inline helper
+q3_rng <- \(r, v) { x <- q3$rate[q3$reason == r & q3$violation_num %in% v]; paste0(pct(min(x)), "–", pct(max(x))) }
+
+# --- Interactive bar chart (plotly) --------------------------------------------
+# One small chart per panel; hover over a bar to see the full violation name.
+# d needs: violation_num, n, rate, lo, hi, hover; rows in bottom-to-top order.
+# The axis shows only the violation number (and n); the full name is in the hover text.
+# ref = optional dashed reference line; ci = draw 95% CI error bars.
+vbar <- function(d, title, ref = NA, color = "#d73027", xlab = "", height = 420, ci = TRUE) {
+  d <- d |> mutate(ylab = paste0("#", violation_num, "  (n = ", fmt(n), ")"),
+                   ylab = factor(ylab, levels = unique(ylab)),
+                   text_x = if (ci) hi + 0.02 else rate + 0.02)
+  plotly::plot_ly(d, height = height) |>
+    plotly::add_bars(x = ~rate, y = ~ylab, orientation = "h", marker = list(color = color),
+                     error_x = if (ci) list(type = "data", symmetric = FALSE, array = ~hi - rate,
+                                            arrayminus = ~rate - lo, color = "#222", thickness = 1.2,
+                                            width = 4) else list(visible = FALSE),
+                     hovertext = ~hover, hoverinfo = "text", textposition = "none") |>
+    plotly::add_text(x = ~text_x, y = ~ylab, text = ~pct(rate), textposition = "middle right",
+                     hoverinfo = "none") |>
+    plotly::layout(
+      title  = list(text = paste0("<b>", title, "</b>"), x = 0, xanchor = "left", font = list(size = 14)),
+      showlegend = FALSE, bargap = 0.4, margin = list(t = 40),
+      xaxis  = list(range = c(0, 1.15), tickvals = seq(0, 1, 0.25), tickformat = ".0%",
+                    title = xlab, zeroline = FALSE),
+      yaxis  = list(title = "", categoryorder = "array", categoryarray = levels(d$ylab), automargin = TRUE),
+      shapes = if (is.na(ref)) list() else
+        list(list(type = "line", x0 = ref, x1 = ref, y0 = 0, y1 = 1, yref = "paper",
+                  line = list(dash = "dash", color = "black", width = 1.5)))) |>
+    plotly::config(displayModeBar = FALSE)
+}
+# Lay several charts out in a 2-column grid
+vbar_grid <- function(plots) {
+  htmltools::div(style = "display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px 40px;",
+                 plots)
+}
+
+vbar_grid(map(reasons, \(r) vbar(filter(q3_top, reason == r), reason_label(r), ref = q1_rate[[r]],
+                                 xlab = "Share of inspections citing it that failed", ci = FALSE)))
 ```
 
-**Who's included:** main-sample businesses of the five facility types in tab 3 whose sampled
-inspection was a Canvass, License, Complaint, or Short Form Complaint inspection:
-**n = `r fmt(nrow(q5))`**, of which `r fmt(sum(q5$fail))` failed (`r pct(mean(q5$fail), 1)`).
+*Each bar: of the inspections citing that violation, the share that failed. Dashed line: the reason's
+overall fail rate. Shown: the top 6 of the violations cited at least 30 times. Hover for the full name.*
 
-**Method:** logistic regression of fail (yes/no) on inspection type, facility type, risk, and
-inspection year. It estimates each factor's association **while holding the others constant**.
-Results are odds ratios: 1 = no difference, above 1 = more likely to fail. Year is a category
-(each year compared with 2019, the first full year), so it doesn't force a straight-line trend.
-Number of violations is left out on purpose: violations are *how* a place fails, not a reason it
-was more likely to.
+- **Canvass and Complaint:** hot & cold water (#50), earlier violation not corrected (#60), dishwashing
+  (#48) and pests (#38). Inspections citing them fail **`r q3_rng("Canvass", c(50, 60, 48, 38))`**
+  (canvass) and **`r q3_rng("Complaint", c(50, 60, 48, 38))`** (complaint), vs.
+  `r pct(q1_rate["Canvass"])` and `r pct(q1_rate["Complaint"])` overall. This does not mean a violation
+  alone causes the fail: violations come in bundles.
+- **Short Form Complaint:** pests (#38) stand out most (**`r q3_r("Short Form Complaint", 38)`** vs.
+  `r pct(q1_rate["Short Form Complaint"])` overall); a few others are above average, with wide intervals.
+
+### Does the random pick matter?
 
 ```{r}
-#| label: q5-odds-table
-q5_or |>
-  mutate(`Odds ratio` = sprintf("%.2f", or),
-         `95% CI`     = sprintf("%.2f – %.2f", low, high),
-         p            = if_else(p < 0.001, "< 0.001", sprintf("%.3f", p))) |>
-  select(Variable = variable, Level = term, `Odds ratio`, `95% CI`, p) |>
-  kable(caption = paste0("Odds ratios (n = ", fmt(nrow(q5)), "). Reference groups: Canvass, Restaurant, ",
-                         "Risk 1 (High), 2019."))
+#| label: robustness
+# Repeat the analysis with 100 other random picks (one inspection per business each time).
+# Shuffling the rows and keeping the first row per license is a fast way to pick one at random.
+# Same steps as the main sample: pick one inspection per business from all types, then keep `reasons`.
+pool <- eligible |>
+  filter(!is.na(license_number))
+pool_cited <- violations_long |>
+  distinct(inspection_id, violation_num) |>
+  filter(inspection_id %in% pool$inspection_id)
+
+pick_summary <- function(s) {
+  tab <- table(s$reason, s$fail)
+  per <- s |>
+    group_by(reason) |>
+    summarise(fail     = mean(fail),
+              med_pass = median(n_violations[results == "Pass"]),
+              med_fail = median(n_violations[results == "Fail"]),
+              .groups  = "drop")
+  top <- pool_cited |>
+    inner_join(s |> select(inspection_id, reason, fail), by = "inspection_id") |>
+    group_by(reason, violation_num) |>
+    summarise(n = n(), rate = mean(fail), .groups = "drop") |>
+    filter(n >= 30) |>
+    group_by(reason) |>
+    summarise(top6 = list(violation_num[order(-rate)][1:min(6, n())]), .groups = "drop")
+  list(per = left_join(per, top, by = "reason"), v = cramers_v(tab),
+       p = suppressWarnings(chisq.test(tab))$p.value)
+}
+
+main  <- pick_summary(q1)
+picks <- map(1:100, \(seed) {
+  set.seed(seed)
+  pool |> slice_sample(prop = 1) |> distinct(license_number, .keep_all = TRUE) |>
+    filter(inspection_type %in% reasons) |>
+    mutate(reason = factor(inspection_type, levels = reasons)) |>
+    pick_summary()
+})
+pick_per <- map_dfr(picks, "per")
+rob_v <- map_dbl(picks, "v")
+rob_p <- map_dbl(picks, "p")
+
+pct1 <- function(x) sprintf("%.1f%%", 100 * x)   # always one decimal (27.0%, not 27%)
+rng  <- function(x, f = identity) if (min(x) == max(x)) f(min(x)) else paste0(f(min(x)), "–", f(max(x)))
+
+rob <- pick_per |>
+  group_by(reason) |>
+  summarise(fail_rng = rng(fail, pct1),
+            med_rng  = paste(rng(med_fail), rng(med_pass), sep = " vs. "),
+            top6_all = list(top6), .groups = "drop") |>
+  left_join(main$per, by = "reason") |>
+  mutate(top3     = map(top6, \(x) x[1:3]),
+         top3_in6 = map2_int(top6_all, top3, \(picks6, t3) sum(map_lgl(picks6, \(p6) all(t3 %in% p6)))))
+
+rob |>
+  transmute(Reason = reason,
+            `Fail rate` = fail_rng,
+            `Median violations, fail vs. pass` = med_rng,
+            `Step 3 top 3 still in the top 6` = paste0(map_chr(top3, \(x) paste0("#", x, collapse = ", ")),
+                                                       ": ", top3_in6, " of 100")) |>
+  kable(caption = "Range over 100 other random picks")
 ```
 
-```{r}
-#| label: q5-fit
-#| fig-height: 4
-#| fig-width: 5.5
-# --- How well does the model predict? ------------------------------------------
-# AUC = chance that a random failed inspection gets a higher predicted risk than a
-# random non-failed one (0.5 = coin flip, 1 = perfect). Computed from ranks.
-auc <- function(prob, y) {
-  r <- rank(prob); n1 <- sum(y); n0 <- sum(!y)
-  (sum(r[y]) - n1 * (n1 + 1) / 2) / (n1 * n0)
-}
-q5_auc <- auc(fitted(q5_model), q5$fail)
+- I repeated the analysis with **100 other random picks**; the conclusions hold.
+- The chi-square test gives p < 0.001 in `r sum(rob_p < 0.001)` of 100 picks (Cramér's V
+  `r sprintf("%.2f", min(rob_v))`–`r sprintf("%.2f", max(rob_v))`).
+- In Step 3 the exact order shifts between picks, but the same violations stay near the top.
 
-# 10-fold cross-validation: predict each inspection from a model fit WITHOUT it,
-# so the AUC and calibration aren't flattered by testing on the training data.
-set.seed(2026)
-folds  <- sample(rep(1:10, length.out = nrow(q5)))
-cv_pred <- numeric(nrow(q5))
-for (k in 1:10) {
-  fit_k <- glm(formula(q5_model), data = q5[folds != k, ], family = binomial)
-  cv_pred[folds == k] <- predict(fit_k, newdata = q5[folds == k, ], type = "response")
-}
-q5_auc_cv <- auc(cv_pred, q5$fail)
+**Limitations**
 
-# Calibration: sort inspections into 10 equal groups by predicted risk and compare
-# the average prediction with the share that actually failed.
-calib <- tibble(pred = cv_pred, fail = q5$fail) |>
-  mutate(group = ntile(pred, 10)) |>
-  group_by(group) |>
-  summarise(n = n(), predicted = mean(pred), observed = mean(fail), .groups = "drop") |>
-  mutate(se = sqrt(observed * (1 - observed) / n))
-cal_slope <- coef(glm(q5$fail ~ qlogis(cv_pred), family = binomial))[2]   # 1 = perfect
+- Descriptive, not a causal model: the violations and the result are recorded on the same visit.
+- One inspection per business gives each business equal weight, but does not remove differences between
+  businesses or visit circumstances. Open businesses only (license inspections are excluded).
+- Inspectors are not identified and may differ.
+- The Short Form Complaint group is small (`r fmt(as.integer(q1_n["Short Form Complaint"]))` businesses,
+  `r sum(q1$fail & q1$inspection_type == "Short Form Complaint")` fails).
 
-# Sentence about year effects, built from the results so it stays correct
-yr <- q5_or |> filter(variable == "Year (vs. 2019)")
-yr_part <- function(eff, word) {
-  d <- yr |> filter(effect == eff)
-  if (nrow(d) == 0) return(NULL)
-  paste0(paste(d$term, collapse = ", "), " had ", word, " odds of failing (odds ratio",
-         if (nrow(d) > 1) "s " else " ", paste(unique(range(sprintf("%.2f", d$or))), collapse = "–"), ")")
-}
-year_sentence <- paste0("compared with 2019, ",
-                        paste(c(yr_part("Less likely to fail", "lower"), yr_part("More likely to fail", "higher")),
-                              collapse = "; "),
-                        ". The other years show no clear difference.")
+## Re-inspections
 
-ggplot(calib, aes(x = predicted, y = observed)) +
-  geom_abline(linetype = "dashed", color = "grey50") +
-  geom_errorbar(aes(ymin = observed - 1.96 * se, ymax = observed + 1.96 * se), width = 0.004) +
-  geom_point(size = 2.5, color = "#d73027") +
-  coord_equal(xlim = c(0.15, 0.45), ylim = c(0.15, 0.45)) +
-  scale_x_continuous(labels = scales::percent) +
-  scale_y_continuous(labels = scales::percent) +
-  labs(x = "Predicted fail rate", y = "Observed fail rate",
-       title = paste0("Calibration (10 groups of ~", fmt(round(nrow(q5) / 10, -2)), ")"),
-       subtitle = "Dashed line = perfect agreement") +
-  theme_minimal(base_size = 12) +
-  theme(plot.title.position = "plot")
-```
-
-**Model fit:** n = `r fmt(nrow(q5))`. Adding year improves the model (likelihood-ratio test
-`r p_text(q5_year_lrt$"Pr(>Chi)"[2])`). **AUC = `r sprintf("%.2f", q5_auc)`**
-(`r sprintf("%.2f", q5_auc_cv)` with 10-fold cross-validation). **Calibration is good:** in each
-of the 10 groups, the predicted fail rate is close to the observed one (calibration slope
-`r sprintf("%.2f", cal_slope)`; 1 = perfect). Predicted fail rates only range from
-`r pct(min(cv_pred))` to `r pct(max(cv_pred))`.
-
-**Interpretation:**
-
-- **Complaints** still stand out: about `r round(q5_or$or[q5_or$term == "Complaint"], 1)`× the odds of
-  failing compared with a routine canvass. **Grocery stores** have about
-  `r round(q5_or$or[q5_or$term == "Grocery Store"], 1)`× the odds of restaurants.
-- **Risk flips direction.** On its own, low-risk places failed slightly *more*. Once we account
-  for facility type, low-risk places are *less* likely to fail (odds ratio
-  `r round(q5_or$or[q5_or$term == "Risk 3 (Low)"], 2)`). Why: most low-risk places are grocery
-  stores, which fail more. Among restaurants alone, low-risk ones fail less. Looking at one
-  variable at a time hid this.
-- **Year:** `r year_sentence` This matches the drop after 2023 in the quarterly chart.
-- **The model predicts individual inspections poorly.** An AUC of `r sprintf("%.2f", q5_auc_cv)` is
-  only a little better than a coin flip (0.50). These factors shift the *odds*, and the
-  predictions are well calibrated on average, but whether a specific inspection fails depends
-  mostly on what the inspector finds that day, which this model leaves out.
-
-### 6. Sensitivity check
-
-**Question:** Do our conclusions depend on *which* inspection we picked for each business?
+**Question:** when a business fails its re-inspection, are the violations the same?
 
 ```{r}
-#| label: q6-sensitivity
-#| fig-height: 5.5
-# Alternative sample: each business's FIRST eligible routine (canvass) inspection.
-first_routine <- eligible |>
-  filter(!is.na(license_number), inspection_type == "Canvass") |>
+#| label: reinsp-data
+# For every business (license), line up its inspections in date order and look at
+# the inspection that came right after each one.
+ri_next <- inspections |>
+  filter(!is.na(license_number)) |>
+  arrange(license_number, inspection_date, inspection_id) |>
   group_by(license_number) |>
-  slice_min(inspection_date, n = 1, with_ties = FALSE) |>
-  ungroup()
+  mutate(next_id     = lead(inspection_id),
+         next_type   = lead(inspection_type),
+         next_result = lead(results),
+         next_gap    = as.numeric(lead(inspection_date) - inspection_date)) |>
+  ungroup() |>
+  mutate(next_reinsp = str_detect(coalesce(next_type, ""), regex("re-insp", ignore_case = TRUE)))
 
-# Re-run the main tests on both samples and collect the results side by side
-summarise_sample <- function(df) {
-  fac  <- df |> filter(facility_type_clean %in% facilities)
-  fr   <- fac |> group_by(facility_type_clean) |> summarise(r = mean(fail)) |> deframe()
-  rr   <- df |> group_by(risk) |> summarise(r = mean(fail)) |> deframe()
-  med  <- df |> group_by(results) |> summarise(m = median(n_violations)) |> deframe()
-  kw   <- kruskal.test(n_violations ~ results, data = df)
-  tibble(
-    Measure = c("Businesses (n)", "Fail rate", "Fail rate: Canvass inspections only",
-                "Median violations (Pass / PwC / Fail)", "Kruskal–Wallis ε²",
-                "Fail rate: Grocery Store", "Fail rate: Children's Services", "Facility type Cramér's V",
-                "Fail rate: Risk 1 (High)", "Fail rate: Risk 3 (Low)", "Risk Cramér's V"),
-    Value = c(fmt(nrow(df)), pct(mean(df$fail), 1), pct(mean(df$fail[df$inspection_type == "Canvass"]), 1),
-              paste(med["Pass"], med["Pass w/ Conditions"], med["Fail"], sep = " / "),
-              sprintf("%.2f", unname(kw$statistic) / (nrow(df) - 1)),
-              pct(fr["Grocery Store"], 1), pct(fr["Children's Services Facility"], 1),
-              sprintf("%.2f", cramers_v(table(fac$facility_type_clean, fac$fail))),
-              pct(rr["Risk 1 (High)"], 1), pct(rr["Risk 3 (Low)"], 1),
-              sprintf("%.2f", cramers_v(table(df$risk, df$fail)))))
+# First-time fails: a Fail on any inspection that is not itself a re-inspection
+ri_fails <- ri_next |>
+  filter(results == "Fail", !str_detect(inspection_type, regex("re-insp", ignore_case = TRUE)))
+ri_gap_med <- median(ri_fails$next_gap[ri_fails$next_reinsp])
+
+# Pairs: first fail -> the next inspection, if it is a re-inspection within 60 days
+# with a Pass / Pass w/ Conditions / Fail result
+ri_pairs_all <- ri_fails |>
+  filter(next_reinsp, next_gap <= 60,
+         next_result %in% c("Pass", "Pass w/ Conditions", "Fail")) |>
+  transmute(license_number, id1 = inspection_id, id2 = next_id, gap = next_gap,
+            result2 = factor(next_result, levels = c("Pass", "Pass w/ Conditions", "Fail")))
+
+# Distinct violation numbers per inspection
+ri_viol <- violations_long |> distinct(inspection_id, violation_num)
+
+# For a set of pairs: how many first-fail violations, how many of them are cited again,
+# and how many violations the re-inspection has
+ri_measure <- function(pairs) {
+  first <- ri_viol |>
+    inner_join(pairs |> select(id1, id2), by = c("inspection_id" = "id1")) |>
+    left_join(ri_viol |> mutate(again = TRUE), by = c("id2" = "inspection_id", "violation_num")) |>
+    mutate(again = replace_na(again, FALSE))
+  pairs |>
+    left_join(first |> group_by(id1 = inspection_id) |> summarise(n1 = n(), rep = sum(again)), by = "id1") |>
+    left_join(ri_viol |> count(inspection_id, name = "n2"), by = c("id2" = "inspection_id")) |>
+    mutate(across(c(n1, rep, n2), \(x) replace_na(x, 0L)),
+           share_first  = if_else(n1 > 0, rep / n1, NA_real_),   # of the first fail's violations, share cited again
+           share_refail = if_else(n2 > 0, rep / n2, NA_real_))   # of the re-inspection's violations, share already there
 }
 
-sens_tab <- summarise_sample(sample_one) |>
-  rename(`Random inspection (main)` = Value) |>
-  left_join(summarise_sample(first_routine) |> rename(`First routine inspection` = Value), by = "Measure")
+# One random pair per business (a business can fail many times; its pairs are related)
+set.seed(2026)
+ri <- ri_pairs_all |>
+  group_by(license_number) |>
+  slice_sample(n = 1) |>
+  ungroup() |>
+  ri_measure()
 
-# Same regression on both samples (without inspection type: the alternative sample is all canvass)
-fit_sens <- function(df) {
-  df |>
-    filter(facility_type_clean %in% facilities) |>
-    mutate(facility_type_clean = relevel(factor(facility_type_clean), ref = "Restaurant"),
-           risk = factor(risk, ordered = FALSE), year_f = relevel(factor(year), ref = "2019")) |>
-    glm(fail ~ facility_type_clean + risk + year_f, data = _, family = binomial)
-}
-sens_models <- list(`Random inspection (main)` = fit_sens(sample_one),
-                    `First routine inspection` = fit_sens(first_routine))
-sens_or <- map_dfr(sens_models, tidy_or, .id = "sample")
-first_years <- table(first_routine$year)
-
-ggplot(sens_or, aes(x = or, y = factor(term, levels = or_levels), color = sample)) +
-  geom_vline(xintercept = 1, linetype = "dashed") +
-  geom_errorbar(aes(xmin = low, xmax = high), width = 0.3, position = position_dodge(width = 0.6)) +
-  geom_point(size = 2.5, position = position_dodge(width = 0.6)) +
-  scale_color_manual(values = c(`Random inspection (main)` = "#d73027", `First routine inspection` = "#4575b4"),
-                     name = NULL) +
-  scale_x_log10() +
-  facet_grid(variable ~ ., scales = "free_y", space = "free_y") +
-  labs(x = "Odds ratio of failing (log scale)", y = NULL,
-       title = "Same regression (facility type + risk + year) on both samples") +
-  theme_minimal(base_size = 13) +
-  theme(strip.text.y = element_text(angle = 0, hjust = 0), legend.position = "bottom",
-        plot.title.position = "plot")
+ri_n      <- nrow(ri)
+ri_share  <- prop.table(table(ri$result2))
+ri_refail <- ri |> filter(result2 == "Fail")
+res_colors <- c("Pass" = "#1a9850", "Pass w/ Conditions" = "#fee08b", "Fail" = "#d73027")
 ```
 
-**Who's included:** the alternative sample takes each business's **first eligible routine
-(canvass) inspection**: **n = `r fmt(nrow(first_routine))`** businesses, compared with
-`r fmt(nrow(sample_one))` in the main sample. It covers only businesses that have had at least
-one canvass, so it leaves out many newer businesses that so far have had only a license
-inspection, and it can't test inspection type (every inspection is a canvass). Regression
-sample sizes: `r fmt(nobs(sens_models[[1]]))` (main) and `r fmt(nobs(sens_models[[2]]))` (first routine).
+**Data:** **`r fmt(ri_n)` businesses**, each with one fail and the re-inspection that followed. This is a
+separate sample from the Analysis tab's `r fmt(nrow(q1))` businesses.
+
+- A **first fail** is a fail on any inspection that is not itself a re-inspection.
+- It is paired with the next inspection if that is a re-inspection within 60 days (usually
+  `r ri_gap_med` days later).
+- One pair per business, picked at random.
+
+### Step 1: What happens at the re-inspection?
 
 ```{r}
-#| label: q6-sensitivity-table
-kable(sens_tab, caption = "Main results recomputed on both samples")
+#| label: reinsp-results
+#| fig-height: 2.8
+tibble(result = factor(names(ri_share), levels = names(ri_share)), share = as.numeric(ri_share),
+       n = as.integer(table(ri$result2))) |>
+  ggplot(aes(x = share, y = fct_rev(result), fill = result)) +
+  geom_col(width = 0.6) +
+  geom_text(aes(label = paste0(pct(share), "  (n = ", fmt(n), ")")), hjust = -0.1, size = 4.2) +
+  scale_fill_manual(values = res_colors, guide = "none") +
+  scale_x_continuous(labels = scales::percent, limits = c(0, 1), expand = c(0, 0)) +
+  labs(x = "Share of re-inspections", y = NULL) +
+  theme_minimal(base_size = 13)
 ```
 
-**What holds up:**
+- **Most pass:** `r pct(ri_share["Pass"] + ri_share["Pass w/ Conditions"])` pass (with or
+  without conditions); only **`r pct(ri_share["Fail"])`** fail again.
 
-- **Violations:** in both samples failed inspections have far more violations, with a large
-  effect.
-- **Facility type:** grocery stores fail most and children's services facilities least in both
-  samples. In the regression, grocery stores and bakeries have higher odds than restaurants and
-  children's services facilities lower odds in **both** samples; the differences are somewhat
-  larger in the first-routine sample. Only schools point in different directions, and neither
-  sample shows a clear difference for them.
-- **Risk:** it remains a weak factor (small Cramér's V in both).
-- The overall fail rate is lower in the first-routine sample (`r pct(mean(first_routine$fail), 1)`
-  vs. `r pct(overall_fail, 1)`), mostly because it contains only canvass inspections, which fail
-  less than complaint and license inspections. Comparing canvass inspections only, the two
-  samples differ by just
-  `r round(100 * abs(mean(first_routine$fail) - mean(sample_one$fail[sample_one$inspection_type == "Canvass"])), 1)`
-  percentage points.
+### Step 2: Do businesses that fail again have the same violations?
 
-**What changes: year.** In the first-routine sample, every year after 2019 has *higher* odds of
-failing, the opposite of the main sample. This comes from how the sample is built, not from a
-real trend. A business's *first* canvass falls in 2018–2019 for any business already open when
-the data starts (`r pct(sum(first_years[c("2018", "2019")]) / sum(first_years))` of this
-sample). So "first canvass in 2023" mostly means "a newer business," not "an inspection in
-2023." Year effects should be read from the main sample and the quarterly chart, not this one.
+```{r}
+#| label: reinsp-same
+#| fig-height: 3.2
+# Businesses that failed again: how many of the re-fail's violations were already on the first fail?
+ri_mix <- ri_refail |>
+  filter(n2 > 0) |>
+  mutate(mix = case_when(share_refail == 1   ~ "All the same",
+                         share_refail >= 0.5 ~ "Mostly the same",
+                         share_refail > 0    ~ "Mostly new",
+                         TRUE                ~ "All new"),
+         mix = factor(mix, levels = c("All the same", "Mostly the same", "Mostly new", "All new")))
+ri_mix_share   <- prop.table(table(ri_mix$mix))
+ri_pct_already <- sum(ri_refail$rep) / sum(ri_refail$n2)     # of all re-fail violations, share already there
 
-**Conclusion:** the main findings (violations, facility type, weak risk effect) don't depend on
-which inspection we picked. Year effects do, so we treat them with caution.
+tibble(mix = factor(names(ri_mix_share), levels = names(ri_mix_share)),
+       share = as.numeric(ri_mix_share), n = as.integer(table(ri_mix$mix))) |>
+  ggplot(aes(x = share, y = fct_rev(mix))) +
+  geom_col(fill = "#d73027", width = 0.6) +
+  geom_text(aes(label = paste0(pct(share), "  (n = ", fmt(n), ")")), hjust = -0.1, size = 4.2) +
+  scale_x_continuous(labels = scales::percent, limits = c(0, 0.7), expand = c(0, 0)) +
+  labs(x = paste0("Share of businesses that failed again\n(", sum(ri_refail$n2 == 0),
+                  " with no violations listed are left out)"), y = NULL,
+       title = "Violations at the second fail, compared with the first fail") +
+  theme_minimal(base_size = 13) +
+  theme(plot.title.position = "plot")
+```
 
-:::
+- **Mostly yes:** at least **`r pct(ri_pct_already)`** of the violations at the second fail were already
+  there at the first.
+- Only `r pct(ri_mix_share["All new"])` had entirely new violations.
 
-**Limitations:** We used one inspection per business, so we lose the information in repeat
-visits; a different random pick gives a fail rate within about half a percentage point.
-Re-inspections were not analyzed. All results are associations from observational data, not
-causal effects. Inspectors differ, and this data does not say who inspected; some of the
-variation may come from the inspector, not the business.
+```{r}
+#| label: reinsp-compare
+#| fig-height: 2.8
+# Average share of the first fail's violations cited again, by re-inspection result
+ri_mean <- ri |> group_by(result2) |> summarise(m = mean(share_first, na.rm = TRUE)) |> deframe()
+
+tibble(result = factor(names(ri_mean), levels = names(ri_mean)), m = ri_mean) |>
+  ggplot(aes(x = m, y = fct_rev(result), fill = result)) +
+  geom_col(width = 0.6) +
+  geom_text(aes(label = pct(m)), hjust = -0.2, size = 4.2) +
+  scale_fill_manual(values = res_colors, guide = "none") +
+  scale_x_continuous(labels = scales::percent, limits = c(0, 0.7), expand = c(0, 0)) +
+  labs(x = "Average share of the first fail's violations cited again", y = "Re-inspection result") +
+  theme_minimal(base_size = 13)
+```
+
+- Repeats alone don't decide the result: passes with conditions repeat almost as many violations
+  (`r pct(ri_mean["Pass w/ Conditions"])`) as second fails (`r pct(ri_mean["Fail"])`).
+
+### Step 3: Which violations come back?
+
+```{r}
+#| label: reinsp-which
+# Among businesses that failed again: for each violation on the first fail (cited >= 30 times),
+# the share cited again at the re-inspection (95% CI shown in the hover text).
+ri_which <- ri_viol |>
+  inner_join(ri_refail |> select(id1, id2), by = c("inspection_id" = "id1")) |>
+  left_join(ri_viol |> mutate(again = TRUE), by = c("id2" = "inspection_id", "violation_num")) |>
+  mutate(again = replace_na(again, FALSE)) |>
+  group_by(violation_num) |>
+  summarise(n = n(), k = sum(again), .groups = "drop") |>
+  filter(n >= 30) |>
+  mutate(rate = k / n, lo = ci95(k, n, 1), hi = ci95(k, n, 2))
+ri_w <- \(v) pct(ri_which$rate[ri_which$violation_num == v])       # inline helper
+
+ri_which_plot <- bind_rows(
+  ri_which |> slice_max(rate, n = 10, with_ties = FALSE) |> mutate(panel = "Most often still there"),
+  ri_which |> slice_min(rate, n = 10, with_ties = FALSE) |> mutate(panel = "Rarely cited again")) |>
+  # bottom-to-top order: "still there" puts the highest on top, "rarely cited again" puts the lowest on top
+  arrange(panel == "Rarely cited again", if_else(panel == "Rarely cited again", -rate, rate)) |>
+  # hover text: the full official name and the numbers behind the bar
+  mutate(hover = paste0("<b>", vn_name(violation_num, 200), "</b>",
+                        "<br>On ", fmt(n), " first fails; cited again on ", fmt(k),
+                        "<br>Cited again: ", pct(rate), " (95% CI ", pct(lo), "–", pct(hi), ")"))
+
+# Interactive charts (vbar() / vbar_grid() are defined in the Analysis tab's step3-violations chunk)
+vbar_grid(list(
+  vbar(filter(ri_which_plot, panel == "Most often still there"), "Most often still there",
+       color = "#d73027", xlab = "Share cited again at the second fail", height = 650, ci = FALSE),
+  vbar(filter(ri_which_plot, panel == "Rarely cited again"), "Rarely cited again",
+       color = "#1a9850", xlab = "Share cited again at the second fail", height = 650, ci = FALSE)))
+```
+
+*Businesses that failed again only. Each bar: of the first fails citing that violation, the share where it
+was cited again. Violations cited at least 30 times. Hover for the full name.*
+
+- **Still there: cleaning, upkeep and training.** Facility upkeep #55 (`r ri_w(55)`), surfaces #47
+  (`r ri_w(47)`) and #49 (`r ri_w(49)`), food handler #57 (`r ri_w(57)`) and allergen #58 (`r ri_w(58)`)
+  certificates.
+- **Rarely cited again: food temperatures.** Cold and hot holding #22 (`r ri_w(22)`) and #21
+  (`r ri_w(21)`), cooling #33 (`r ri_w(33)`). Notes for #21 and #22 usually say the food was fixed or
+  thrown out on the spot.
+
+### Does the random pick matter?
+
+```{r}
+#| label: reinsp-robust
+# Repeat with 100 other random picks of one pair per business
+ri_measured_all <- ri_measure(ri_pairs_all)          # measure every pair once, then sample
+ri_picks <- map_dfr(1:100, \(seed) {
+  set.seed(seed)
+  s  <- ri_measured_all |> slice_sample(prop = 1) |> distinct(license_number, .keep_all = TRUE)
+  rf <- s |> filter(result2 == "Fail")
+  tibble(refail = mean(s$result2 == "Fail"), already = sum(rf$rep) / sum(rf$n2))
+})
+ri_rng <- \(x) paste0(sprintf("%.1f%%", 100 * min(x)), "–", sprintf("%.1f%%", 100 * max(x)))
+```
+
+- No. Over **100 other random picks**, the share failing again stays at `r ri_rng(ri_picks$refail)`,
+  and the share of violations already there at the first fail at `r ri_rng(ri_picks$already)`.
+
+**Limitations**
+
+- Repeats are undercounted: an uncorrected problem is often recorded as #59 or #60 ("previous violation
+  corrected", listed when it was **not**) instead of its own number. #59 is on
+  `r pct(mean(ri_refail$id2 %in% ri_viol$inspection_id[ri_viol$violation_num == 59]))` of second fails.
+- Only re-inspections within 60 days are used, and each business counts once.
+- Associations, not causes.
 
 ## Main Results
 
-*To do: key takeaways.*
+**Conclusions**
+
+Three primary patterns emerged from the analysis:
+
+1. **Inspection reason is associated with failure, but the relationship is relatively small.** Complaint
+   inspections had higher failure rates than canvass and short-form complaint inspections. Although the
+   chi-square test found a statistically significant association, Cramér's V of `r round(q1_v, 2)`
+   indicates a weak relationship.
+2. **Failed inspections generally have more recorded violations than passing inspections.** This pattern
+   appeared across all three inspection categories, with median violation counts consistently
+   higher among failed inspections. However, this relationship should be interpreted carefully because
+   violations are used to determine inspection outcomes.
+3. **Repeat failures frequently involve previously identified violations.** Among businesses that failed a
+   subsequent inspection, about `r pct(ri_pct_already)` of the violations recorded at the second failure
+   had also been identified during the initial failure. This suggests that recurring violations are an
+   important feature of repeat failures.
+
+These findings describe associations and patterns in the inspection data rather than establishing
+causation. The 100 alternative random samples also produced similar results, suggesting that the main
+findings are not dependent on a single random selection of inspections.
 
 :::

@@ -6,6 +6,7 @@
 #   violation_codes  - lookup: violation number -> reason
 #   facility_lookup  - lookup: original facility_type -> facility_type_clean
 #   cleaning_log     - rows remaining after each step
+# License inspections are removed (Step 10).
 # Saved to chicago_inspections_clean.rds and chicago_violations_long.rds.
 # Every step is described in chicago_inspections_eda_Thomas_Shields.qmd.
 
@@ -205,6 +206,23 @@ inspections <- inspections |>
 
 cleaning_log <- add_row(cleaning_log,
                         step = "6-9. License 0 -> NA, parse dates, clean facility types, split violations",
+                        rows = nrow(inspections))
+
+# ---- Step 10: Remove license inspections ----------------------------------
+# License inspections ("License" and "License Re-Inspection") happen BEFORE a
+# business opens, as a requirement for getting its license. They follow different
+# rules: a business can fail for reasons outside the numbered violation list
+# (most failed inspections with no violations listed are license inspections).
+# They are removed from everything (map, analysis, re-inspections).
+license_types <- c("License", "License Re-Inspection")
+n_license_insp <- sum(inspections$inspection_type %in% license_types)
+
+inspections <- inspections |>
+  filter(!inspection_type %in% license_types)
+violations_long <- violations_long |>
+  filter(inspection_id %in% inspections$inspection_id)
+
+cleaning_log <- add_row(cleaning_log, step = "10. Remove license inspections",
                         rows = nrow(inspections))
 
 # ---- Save ----------------------------------------------------------------
